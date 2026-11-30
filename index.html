@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voice Recorder & Client Archive</title>
+<style>
+:root{font-family:Inter,Arial,sans-serif;color:#202124;background:#f5f7f8}
+*{box-sizing:border-box}
+body{margin:0;padding:24px 14px;min-height:100vh}
+.wrap{width:min(100%,760px);margin:0 auto}
+.card{background:#fff;border:1px solid #e3e7eb;border-radius:18px;padding:25px;margin:0 0 18px;box-shadow:0 8px 26px #10182809}
+h1{font-size:27px;text-align:center;margin:0 0 8px}
+h2{font-size:20px;margin:0 0 16px}
+.sub{text-align:center;color:#687078;margin:0 0 22px;line-height:1.5}
+.status{text-align:center;min-height:22px;font-size:14px;color:#59636e;margin:12px 0}
+.timer{text-align:center;font-size:46px;font-weight:750;font-variant-numeric:tabular-nums;letter-spacing:1px;margin:12px 0 20px}
+.controls{display:flex;gap:9px;justify-content:center;flex-wrap:wrap}
+button,.download{border:0;border-radius:9px;padding:12px 16px;font-size:14px;font-weight:650;cursor:pointer}
+button:disabled{opacity:.42;cursor:not-allowed}
+.start{background:#16834a;color:white}.pause{background:#e9edf1;color:#202124}.stop{background:#c83d3d;color:white}
+label{display:block;font-size:13px;font-weight:650;margin:14px 0 7px}
+input{width:100%;padding:12px;border:1px solid #ccd3da;border-radius:9px;font-size:15px}
+.primary{background:#202124;color:white;width:100%;margin-top:12px}
+.secondary{background:#eef3ff;color:#214eaa;width:100%;margin-top:9px}
+.danger{background:#fff0f0;color:#a32727}
+.panel{display:none;border-top:1px solid #edf0f2;margin-top:22px;padding-top:20px}
+audio{width:100%;margin:12px 0}
+.download{display:block;background:#202124;color:white;text-decoration:none;text-align:center;margin-top:10px}
+.small{font-size:12px;color:#737b84;line-height:1.55}
+.message{font-size:13px;line-height:1.5;margin-top:12px;color:#25623b}
+.error{color:#b42318}
+.archive-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.results{margin-top:15px}
+.record{border:1px solid #e3e7eb;border-radius:12px;padding:14px;margin-top:10px}
+.record-title{font-weight:700;overflow-wrap:anywhere}
+.record-meta{font-size:12px;color:#707983;margin-top:5px}
+.record button{margin-top:10px;background:#edf2f7;color:#202124}
+.record audio{display:none}
+.empty{color:#6d7680;text-align:center;padding:20px 8px;border:1px dashed #d8dee5;border-radius:10px;margin-top:14px}
+@media(max-width:480px){.card{padding:20px 16px}.timer{font-size:40px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="card">
+    <h1>Voice Recorder</h1>
+    <p class="sub">Record a client's voice, name the recording and save it to your archive.</p>
+    <div id="status" class="status" role="status" aria-live="polite">Ready to record</div>
+    <div id="timer" class="timer">00:00</div>
+    <div class="controls">
+      <button id="start" class="start">● Start Recording</button>
+      <button id="pause" class="pause" disabled>Ⅱ Pause</button>
+      <button id="stop" class="stop" disabled>■ Stop</button>
+    </div>
+
+    <section id="savePanel" class="panel">
+      <h2>Save this recording</h2>
+      <label for="clientName">Client name *</label>
+      <input id="clientName" maxlength="80" placeholder="e.g. Rahul Sharma" autocomplete="name">
+      <audio id="preview" controls></audio>
+      <a id="download" class="download" download="voice-recording.webm">↓ Download a copy</a>
+      <button id="saveDrive" class="primary">Save recording to client archive</button>
+      <div id="saveMessage" class="message" aria-live="polite"></div>
+      <p class="small">The recording is uploaded to the Google Drive folder connected by the site owner. Enter the client's name before saving.</p>
+    </section>
+    <p class="small" style="text-align:center;margin-top:18px">Microphone access works on the published HTTPS page. Allow microphone permission when Chrome asks.</p>
+  </section>
+
+  <section class="card">
+    <div class="archive-head">
+      <h2 style="margin:0">Client Recording Archive</h2>
+    </div>
+    <p class="small">Owner/admin area. Enter the archive PIN, then search a client's name to see all matching recordings.</p>
+    <label for="adminPin">Admin PIN</label>
+    <input id="adminPin" type="password" placeholder="Enter admin PIN" autocomplete="current-password">
+    <label for="searchName">Search client name</label>
+    <input id="searchName" maxlength="80" placeholder="Type full or partial client name">
+    <button id="searchBtn" class="primary">Search recordings</button>
+    <div id="archiveMessage" class="message" aria-live="polite"></div>
+    <div id="results" class="results"></div>
+  </section>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  // Paste your deployed Google Apps Script Web App URL ending in /exec.
+  const GOOGLE_APPS_SCRIPT_URL = 'PASTE_YOUR_APPS_SCRIPT_WEB_APP_URL_HERE';
+
+  let recorder=null, stream=null, chunks=[], recordingBlob=null, objectUrl=null;
+  let elapsed=0, clock=null;
+
+  function message(id,text,isError=false){
+    const el=$(id); el.textContent=text; el.classList.toggle('error',isError);
+  }
+  function timeText(){
+    $('timer').textContent=String(Math.floor(elapsed/60)).padStart(2,'0')+':'+String(elapsed%60).padStart(2,'0');
+  }
+  function startClock(){clearInterval(clock);clock=setInterval(()=>{elapsed++;timeText();},1000);}
+  function stopClock(){clearInterval(clock);clock=null;}
+  function configured(){
+    return GOOGLE_APPS_SCRIPT_URL.startsWith('https://script.google.com/macros/s/') &&
+           GOOGLE_APPS_SCRIPT_URL.endsWith('/exec');
+  }
+  function safeFilePart(s){return s.replace(/[^\p{L}\p{N} _.-]/gu,'').trim().replace(/\s+/g,'_').slice(0,65)||'Client';}
+
+  $('start').addEventListener('click',async()=>{
+    message('status','');
+    if(!navigator.mediaDevices?.getUserMedia){message('status','Microphone needs a supported browser and HTTPS.',true);return;}
+    if(!window.MediaRecorder){message('status','This browser does not support audio recording.',true);return;}
+    try{
+      stream=await navigator.mediaDevices.getUserMedia({audio:true});
+      const types=['audio/webm;codecs=opus','audio/webm','audio/mp4'];
+      const type=types.find(t=>MediaRecorder.isTypeSupported(t))||'';
+      recorder=new MediaRecorder(stream,type?{mimeType:type}:undefined);
+      chunks=[];elapsed=0;timeText();$('savePanel').style.display='none';message('saveMessage','');
+      recorder.ondataavailable=e=>{if(e.data?.size)chunks.push(e.data);};
+      recorder.onerror=()=>message('status','Recording error. Please try again.',true);
+      recorder.onstop=()=>{
+        recordingBlob=new Blob(chunks,{type:recorder.mimeType||'audio/webm'});
+        if(objectUrl)URL.revokeObjectURL(objectUrl);
+        objectUrl=URL.createObjectURL(recordingBlob);
+        $('preview').src=objectUrl;
+        const ext=recordingBlob.type.includes('mp4')?'m4a':'webm';
+        $('download').href=objectUrl;
+        $('download').download=`voice-recording.${ext}`;
+        $('savePanel').style.display='block';
+        message('status','Recording complete. Add the client name and save.');
+        if(stream)stream.getTracks().forEach(t=>t.stop());
+        stream=null;
+      };
+      recorder.start(1000);
+      $('start').disabled=true;$('pause').disabled=false;$('stop').disabled=false;
+      $('pause').textContent='Ⅱ Pause';message('status','🔴 Recording…');startClock();
+    }catch(err){
+      const map={
+        NotAllowedError:'Microphone permission blocked. Allow Microphone for this site in Chrome and reload.',
+        NotFoundError:'No microphone found. Connect a microphone and try again.',
+        NotReadableError:'Microphone is busy. Close other apps using it and retry.',
+        SecurityError:'Microphone access requires HTTPS.'
+      };
+      message('status',map[err.name]||`Microphone error: ${err.message||err.name}`,true);
+    }
+  });
+
+  $('pause').addEventListener('click',()=>{
+    if(!recorder)return;
+    if(recorder.state==='recording'){recorder.pause();stopClock();$('pause').textContent='▶ Resume';message('status','Recording paused');}
+    else if(recorder.state==='paused'){recorder.resume();startClock();$('pause').textContent='Ⅱ Pause';message('status','🔴 Recording…');}
+  });
+
+  $('stop').addEventListener('click',()=>{
+    if(recorder&&recorder.state!=='inactive')recorder.stop();
+    stopClock();$('start').disabled=false;$('pause').disabled=true;$('stop').disabled=true;$('pause').textContent='Ⅱ Pause';
+  });
+
+  $('saveDrive').addEventListener('click',()=>{
+    const client=$('clientName').value.trim();
+    if(!client){message('saveMessage','Please enter the client name first.',true);$('clientName').focus();return;}
+    if(!recordingBlob){message('saveMessage','No recording is ready to save.',true);return;}
+    if(!configured()){message('saveMessage','Owner setup is incomplete: add your Apps Script Web App URL in index.html, then publish again.',true);return;}
+    if(recordingBlob.size>15*1024*1024){message('saveMessage','This recording is over 15 MB. Download it instead or make a shorter recording.',true);return;}
+    $('saveDrive').disabled=true;$('saveDrive').textContent='Uploading…';
+    const reader=new FileReader();
+    reader.onload=async()=>{
+      try{
+        const ext=recordingBlob.type.includes('mp4')?'m4a':'webm';
+        const stamp=new Date().toISOString().replace(/[:.]/g,'-');
+        const payload={
+          clientName:client,
+          filename:`${safeFilePart(client)} - ${stamp}.${ext}`,
+          mimeType:recordingBlob.type||'audio/webm',
+          data:String(reader.result).split(',')[1]
+        };
+        // Apps Script web apps do not provide a dependable browser-readable CORS
+        // response. no-cors sends the upload; verify it using the archive search.
+        await fetch(GOOGLE_APPS_SCRIPT_URL,{method:'POST',mode:'no-cors',
+          headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(payload)});
+        message('saveMessage','Upload request sent for '+client+'. Open the archive below and search this client name to verify the recording is there.');
+        $('searchName').value=client;
+      }catch(e){message('saveMessage','Could not send the upload. Check your internet connection and Apps Script deployment.',true);}
+      finally{$('saveDrive').disabled=false;$('saveDrive').textContent='Save recording to client archive';}
+    };
+    reader.onerror=()=>{message('saveMessage','Could not read the recording file.',true);$('saveDrive').disabled=false;$('saveDrive').textContent='Save recording to client archive';};
+    reader.readAsDataURL(recordingBlob);
+  });
+
+  function jsonp(params){
+    return new Promise((resolve,reject)=>{
+      const callback='voiceArchiveCallback_'+Math.random().toString(36).slice(2);
+      const script=document.createElement('script');
+      const timeout=setTimeout(()=>finish(new Error('Request timed out. Check Apps Script deployment and internet connection.')),30000);
+      function finish(err,data){
+        clearTimeout(timeout);delete window[callback];script.remove();
+        err?reject(err):resolve(data);
+      }
+      window[callback]=data=>finish(null,data);
+      script.onerror=()=>finish(new Error('Could not contact archive. Check the Web App URL and deployment access.'));
+      const query=new URLSearchParams({...params,callback});
+      script.src=GOOGLE_APPS_SCRIPT_URL+'?'+query.toString();
+      document.body.appendChild(script);
+    });
+  }
+
+  $('searchBtn').addEventListener('click',async()=>{
+    const pin=$('adminPin').value.trim(),name=$('searchName').value.trim();
+    if(!pin){message('archiveMessage','Enter the admin PIN.',true);return;}
+    if(!name){message('archiveMessage','Enter a client name to search.',true);return;}
+    if(!configured()){message('archiveMessage','Owner setup is incomplete: add the Apps Script Web App URL in index.html.',true);return;}
+    $('searchBtn').disabled=true;$('searchBtn').textContent='Searching…';$('results').innerHTML='';
+    try{
+      const data=await jsonp({action:'search',pin,clientName:name});
+      if(!data.ok)throw new Error(data.error||'Search failed');
+      message('archiveMessage',`${data.records.length} recording(s) found for “${name}”.`);
+      if(!data.records.length){$('results').innerHTML='<div class="empty">No recordings found for this client.</div>';return;}
+      data.records.forEach(item=>{
+        const box=document.createElement('div');box.className='record';
+        const title=document.createElement('div');title.className='record-title';title.textContent=item.clientName||item.name;
+        const meta=document.createElement('div');meta.className='record-meta';
+        const date=new Date(item.created).toLocaleString();
+        meta.textContent=`${date} · ${(item.size/1024/1024).toFixed(2)} MB`;
+        const listen=document.createElement('button');listen.textContent='▶ Listen to recording';
+        const audio=document.createElement('audio');audio.controls=true;
+        listen.addEventListener('click',async()=>{
+          listen.disabled=true;listen.textContent='Loading audio…';
+          try{
+            const audioData=await jsonp({action:'audio',pin,fileId:item.id});
+            if(!audioData.ok)throw new Error(audioData.error||'Could not load audio');
+            const bytes=Uint8Array.from(atob(audioData.data),c=>c.charCodeAt(0));
+            const audioBlob=new Blob([bytes],{type:audioData.mimeType||'audio/webm'});
+            if(audio.src)URL.revokeObjectURL(audio.src);
+            audio.src=URL.createObjectURL(audioBlob);audio.style.display='block';
+            await audio.play();listen.textContent='▶ Play again';
+          }catch(err){message('archiveMessage',err.message,true);listen.textContent='Retry listening';}
+          finally{listen.disabled=false;}
+        });
+        box.append(title,meta,listen,audio);$('results').appendChild(box);
+      });
+    }catch(err){message('archiveMessage',err.message||'Archive search failed.',true);}
+    finally{$('searchBtn').disabled=false;$('searchBtn').textContent='Search recordings';}
+  });
+})();
+</script>
+</body>
+</html>
